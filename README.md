@@ -23,7 +23,7 @@ pip install pywinauto pywin32 pillow openpyxl
 
 ## 前置条件
 
-- Windows，屏幕 1920×1080、DPI 缩放 100%。脚本靠固定坐标点按钮，分辨率不对会点错
+- Windows。分辨率不限（以 1920×1080 为基准自动换算，实测 1536×864 可用），但浏览器窗口要保持最大化——缩小后插件按钮会消失
 - Edge 或 Chrome，已登录亚马逊美国站，且装好卖家精灵插件**并登录**
 - 插件掉登录时会报 `BLOCKED: SellerSprite login required`，在浏览器里扫码重登后重跑即可
 - 下载目录自动从浏览器设置读取，不需要改脚本

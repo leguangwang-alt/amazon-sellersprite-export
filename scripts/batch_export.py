@@ -14,20 +14,34 @@ from pywinauto import Application
 import win32clipboard
 
 # ---------------------------------------------------------------------------
-# 坐标常量：基于 1920x1080、Windows DPI 缩放 100%。
-# 分辨率不同需先校准这些值（见 references/workflow.md）。
+# Dynamic coordinates. Pixel values below are expressed in a 1920x1080 base
+# frame and scaled to the actual screen at runtime. Primary buttons are located
+# via UIA (resolution independent); pixels are only a fallback.
+# The floating icon is anchored to the right edge, load-more to the bottom.
 # ---------------------------------------------------------------------------
-SCREEN_W, SCREEN_H = 1920, 1080
-FOCUS_CLICK = (1300, 42)
-SPLIT_BUTTON = (470, 22)
-HUMAN_CHECKBOX = (735, 428)
-HUMAN_CONTINUE = (880, 489)
-FLOATING_REGION = (1740, 690, 1870, 830)
-LOAD_MORE_REGION = (1130, 970, 1270, 1020)
-MOUSE_PARK = (1400, 1045)
-
 u = ctypes.windll.user32
-ctypes.windll.shcore.SetProcessDpiAwareness(2)
+ctypes.windll.shcore.SetProcessDpiAwareness(2)  # work in physical pixels
+
+BASE_W, BASE_H = 1920, 1080
+SW, SH = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+
+
+def scale_xy(x, y):
+    return int(x * SW / BASE_W), int(y * SH / BASE_H)
+
+
+FOCUS_CLICK = scale_xy(1300, 42)
+SPLIT_BUTTON = scale_xy(470, 22)
+HUMAN_CHECKBOX = scale_xy(735, 428)
+HUMAN_CONTINUE = scale_xy(880, 489)
+MOUSE_PARK = scale_xy(1400, 1045)
+# SellerSprite floating icon is fixed to the right edge of the viewport.
+FLOATING_REGION = (max(0, SW - 200), int(SH * 0.45), SW - 20, int(SH * 0.92))
+# "Load more" sits near the bottom of the plugin panel.
+LOAD_MORE_REGION = (
+    int(SW * 1130 / BASE_W), SH - 130,
+    int(SW * 1270 / BASE_W), SH - 55,
+)
 
 # ---------------------------------------------------------------------------
 # 浏览器配置：同时支持 Edge 和 Chrome。
@@ -153,13 +167,11 @@ DOWNLOADS = browser_download_dir()
 LOG = os.path.join(DOWNLOADS, "sellersprite_batch_log.txt")
 PROFILE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), CFG["profile"])
 
-if (u.GetSystemMetrics(0), u.GetSystemMetrics(1)) != (SCREEN_W, SCREEN_H):
-    raise RuntimeError(
-        "screen resolution %dx%d != %dx%d; calibrate coordinates first"
-        % (u.GetSystemMetrics(0), u.GetSystemMetrics(1), SCREEN_W, SCREEN_H)
-    )
-
-print("[init] browser=%s download_dir=%s" % (BROWSER, DOWNLOADS), flush=True)
+print(
+    "[init] browser=%s download_dir=%s screen=%dx%d (base %dx%d)"
+    % (BROWSER, DOWNLOADS, SW, SH, BASE_W, BASE_H),
+    flush=True,
+)
 
 
 def list_browser_windows():
@@ -229,8 +241,10 @@ def log(msg):
 
 
 def activate():
-    """Force the browser to foreground. AttachThreadInput bypasses Windows'
-    foreground-lock when this script runs from a background process."""
+    """Force the browser to foreground AND keep it maximized.
+    AttachThreadInput bypasses Windows' foreground-lock when this script runs
+    from a background process. Maximizing is essential: a restored/shrunken
+    window clips the SellerSprite panel so its buttons are not in the UIA tree."""
     fg = u.GetForegroundWindow()
     cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
     fg_tid = u.GetWindowThreadProcessId(fg, None)
@@ -238,7 +252,9 @@ def activate():
     if fg_tid and fg_tid != cur_tid:
         attached = bool(u.AttachThreadInput(cur_tid, fg_tid, True))
     try:
-        u.ShowWindow(HWND, 9)
+        # SW_MAXIMIZE (3), never SW_RESTORE (9) - restoring hid plugin controls.
+        if not u.IsZoomed(HWND):
+            u.ShowWindow(HWND, 3)
         u.SetForegroundWindow(HWND)
         u.BringWindowToTop(HWND)
     finally:
@@ -341,8 +357,10 @@ def get_count():
 
 
 def plugin_login_required():
-    """Detect SellerSprite login popup. Without login the panel never loads."""
-    keys = ("卖家精灵用户登录", "扫码登录", "登录卖家精灵", "请先登录")
+    """Detect SellerSprite login popup. Without login the panel never loads.
+    Do NOT match generic '请先登录': Amazon shows its own banner
+    '请先登录亚马逊买家账号' on every search page, which caused false BLOCKED."""
+    keys = ("卖家精灵用户登录", "扫码登录", "登录卖家精灵")
     for x in w.descendants():
         try:
             t = x.window_text()
@@ -353,24 +371,32 @@ def plugin_login_required():
     return False
 
 
+def click_floating_icon():
+    """Find the orange SellerSprite floating icon on the right edge and click
+    it to (re)open the panel. Returns True if a click was issued."""
+    x0, y0, x1, y1 = FLOATING_REGION
+    im = ImageGrab.grab(bbox=(x0, y0, x1, y1)).convert("RGB")
+    p = im.load()
+    xs, ys = [], []
+    for x in range(x1 - x0):
+        for y in range(y1 - y0):
+            r, g, b = p[x, y]
+            if r > 220 and 70 < g < 170 and b < 80:
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return False
+    cx = x0 + sum(xs) // len(xs)
+    cy = y0 + sum(ys) // len(ys)
+    click_xy(cx, cy)
+    return True
+
+
 def open_plugin_if_needed():
     if get_count() is not None:
         return True
-    x0, y0, x1, y1 = FLOATING_REGION
     for _ in range(3):
-        im = ImageGrab.grab(bbox=(x0, y0, x1, y1)).convert("RGB")
-        p = im.load()
-        xs, ys = [], []
-        for x in range(x1 - x0):
-            for y in range(y1 - y0):
-                r, g, b = p[x, y]
-                if r > 220 and 70 < g < 170 and b < 80:
-                    xs.append(x)
-                    ys.append(y)
-        if xs:
-            cx = x0 + sum(xs) // len(xs)
-            cy = y0 + sum(ys) // len(ys)
-            click_xy(cx, cy)
+        if click_floating_icon():
             time.sleep(3)
             if get_count() is not None:
                 return True
@@ -488,7 +514,7 @@ def find_load_more_uia():
         try:
             if "加载更多" in x.window_text() and x.element_info.control_type == "Button":
                 r = x.rectangle()
-                if 0 <= r.top < 1040:
+                if 0 <= r.top < SH:
                     return x
         except Exception:
             pass
@@ -568,7 +594,7 @@ def find_export_button():
         try:
             if x.window_text() == "导出" and x.element_info.control_type == "Button":
                 r = x.rectangle()
-                if 0 <= r.top < 1040:
+                if 0 <= r.top < SH:
                     found.append(x)
         except Exception:
             pass
@@ -576,15 +602,23 @@ def find_export_button():
 
 
 def wait_export_button(timeout=120):
-    """Wait out the '翻译中' state instead of failing immediately."""
+    """Wait out '翻译中', and reopen the panel if scrolling collapsed it."""
     end = time.time() + timeout
     saw_translating = False
+    last_reopen = 0.0
     while time.time() < end:
         btn = find_export_button()
         if btn:
             return btn
         if is_translating():
             saw_translating = True
+        # After loading-all the page is scrolled to the bottom and the plugin
+        # panel can collapse; its buttons then leave the UIA tree. Reopen it.
+        if not saw_translating and time.time() - last_reopen > 10:
+            if get_count() is None and click_floating_icon():
+                log("  panel collapsed, reopened via floating icon")
+                time.sleep(2)
+            last_reopen = time.time()
         time.sleep(2)
     if saw_translating:
         log("BLOCKED: plugin stuck in '翻译中'. Refresh the page manually and rerun.")
@@ -600,6 +634,11 @@ def find_translate_checkbox():
 
 def click_export():
     activate()
+    # Loading-all scrolls to the bottom; go back to the top so the plugin
+    # panel (and its toolbar) stays expanded and visible.
+    u.keybd_event(0x24, 0, 0, 0)  # VK_HOME
+    u.keybd_event(0x24, 0, 2, 0)
+    time.sleep(1)
     btn = wait_export_button()
     if btn is None:
         return False
