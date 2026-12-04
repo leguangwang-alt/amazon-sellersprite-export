@@ -1,0 +1,12 @@
+# Browser profile: contains login sessions and personal data
+scripts/edge-profile/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Backup files
+*.bak
+
+# Local logs and screenshots
+*.log
